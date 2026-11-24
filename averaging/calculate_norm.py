@@ -2,6 +2,7 @@ from firedrake import *
 from firedrake.__future__ import interpolate
 import numpy as np
 import argparse
+import os
 print = PETSc.Sys.Print
 
 #get command arguments
@@ -21,7 +22,7 @@ def view_checkpoint(filename):
     print("\n")
     print("=== content in " + filename + ".h5 ===")
     #open checkpoint and pickup results at the last index
-    with CheckpointFile(filename+".h5", 'r') as checkpoint:
+    with CheckpointFile(os.path.join(filename, filename + ".h5"), "r") as checkpoint:
         mesh = checkpoint.load_mesh("mesh")
         uini = checkpoint.load_function(mesh, "Velocity", idx=0)
         etaini = checkpoint.load_function(mesh, "Elevation", idx=0)
@@ -62,12 +63,12 @@ for i in range(min(length0, length1)):
     print("Picking up the results at t = ", history0["time"][i])
 
     #pickup results
-    with CheckpointFile(file0+".h5", 'r') as checkpoint0:
+    with CheckpointFile(os.path.join(file0, file0 + ".h5"), "r") as checkpoint0:
         mesh0 = checkpoint0.load_mesh("mesh")
         X30 = checkpoint0.load_function(mesh0, "coordinates")
         un0 = checkpoint0.load_function(mesh0, "Velocity", idx=i)
         etan0 = checkpoint0.load_function(mesh0, "Elevation", idx=i)
-    with CheckpointFile(file1+".h5", 'r') as checkpoint1:
+    with CheckpointFile(os.path.join(file1, file1 + ".h5"), "r") as checkpoint1:
         un1 = checkpoint1.load_function(mesh0, "Velocity", idx=i)
         etan1 = checkpoint1.load_function(mesh0, "Elevation", idx=i)
 
