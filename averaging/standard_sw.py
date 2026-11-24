@@ -2,9 +2,9 @@ from firedrake import *
 from math import pi
 from math import ceil
 from firedrake.petsc import PETSc
-from firedrake.__future__ import interpolate
 import numpy as np
 import argparse
+import os
 print = PETSc.Sys.Print
 
 #get command arguments
@@ -21,6 +21,7 @@ args = parser.parse_known_args()
 args = args[0]
 ref_level = args.ref_level
 name = args.filename
+os.makedirs(name, exist_ok=True)
 dt = args.dt
 print(args)
 
@@ -33,20 +34,43 @@ g = Constant(9.8)  # Gravitational constant
 mesh_degree = 3
 
 if args.pickup:
-    # pickup the mesh when --pickup is specified
-    with CheckpointFile(name+".h5", 'r') as checkpoint:
+    # pickup the mesh and fields when --pickup is specified
+    with CheckpointFile(os.path.join(name, name + ".h5"),
+                        'r') as checkpoint:
         mesh = checkpoint.load_mesh("mesh")
-        x = SpatialCoordinate(mesh)
-        print("Picked up the mesh from "+name+".h5")
+        X3 = checkpoint.load_function(mesh, "coordinates")
+        timestepping_history = checkpoint.get_timestepping_history(
+            mesh, name="Velocity")
+        idx = int(timestepping_history["index"][-1])
+        print("Picking up the result from ", name+".h5,",
+              "last index is", idx)
+        un = checkpoint.load_function(mesh, "Velocity", idx=idx)
+        etan = checkpoint.load_function(mesh, "Elevation", idx=idx)
+        t = timestepping_history["time"][-1]
+        tdump = timestepping_history["tdump"][-1]
+        tcheck = timestepping_history["tcheck"][-1]
+        print("Restart from t = ", t,
+              ", tdump = ", tdump, ", tcheck = ", tcheck)
+    mesh.coordinates.assign(X3)
 else:
-    #create mesh
-    mesh = IcosahedralSphereMesh(radius=R0, refinement_level=ref_level,
+    # create mesh
+    mesh = IcosahedralSphereMesh(radius=R0,
+                                 refinement_level=ref_level,
                                  degree=mesh_degree, name="mesh")
     x = SpatialCoordinate(mesh)
-    global_normal = as_vector([x[0], x[1], x[2]])
-    mesh.init_cell_orientations(global_normal)
+    mesh.init_cell_orientations(x)
     print("Created mesh")
 
+    # function for a curved mesh
+    X3 = Function(mesh.coordinates.function_space(),
+                  name="coordinates").interpolate(mesh.coordinates)
+
+# functions for a flat mesh
+Vflat = VectorFunctionSpace(mesh, "CG", 1)
+Xflat = Function(Vflat).interpolate(mesh.coordinates)
+Xflat3 = Function(mesh.coordinates.function_space()).interpolate(Xflat)
+
+x = SpatialCoordinate(mesh)
 outward_normals = interpolate(CellNormal(mesh),VectorFunctionSpace(mesh,"DG",mesh_degree))
 perp = lambda u: cross(outward_normals, u)
 V1 = FunctionSpace(mesh, "BDM", 2)
@@ -72,21 +96,25 @@ bexpr = 2000.0*(1 - sqrt(minarg)/rl)
 b = Function(V2, name="Topography")
 b.interpolate(bexpr)
 
-#parameters for timestepping
-t = 0.
+# parameters for timestepping
 tmax = 60.*60.*args.tmax
 dumpt = args.dumpt*60.*60.
 checkt = args.checkt*60.*60.
-tdump = 0.
-tcheck = 0.
-idx = 0
-k_max = 4        # Maximum number of Picard iterations
+k_max = 4
+if not args.pickup:
+    t = 0.
+    tdump = 0.
+    tcheck = 0.
+    idx = 0
 
-#initiliase un, etan, hn
-un = Function(V1, name="Velocity").project(u_expr)
-etan = Function(V2, name="Elevation").interpolate(eta_expr)
-hn = Function(V2, name="Depth").interpolate(h_expr)
-hn -= b
+# set un, etan, hn
+if args.pickup:
+    hn = Function(V2, name="Depth").interpolate(etan + H - b)
+else:
+    un = Function(V1, name="Velocity").project(u_expr)
+    etan = Function(V2, name="Elevation").interpolate(eta_expr)
+    hn = Function(V2, name="Depth").interpolate(h_expr)
+    hn -= b
 
 #set uini, etaini for debug
 uini = Function(V1, name="Velocity0").project(u_expr)
@@ -103,27 +131,16 @@ PVproblem = LinearVariationalProblem(a, L, PV)
 PVsolver = LinearVariationalSolver(PVproblem, solver_parameters={"ksp_type": "cg"})
 PVsolver.solve()
 
-file_sw = output.VTKFile(name+'.pvd', mode="a")
-if args.pickup:
-    # pickup the result when --pickup is specified
-    with CheckpointFile(name+".h5", 'r') as checkpoint:
-        timestepping_history = checkpoint.get_timestepping_history(mesh, name="Velocity")
-        idx = len(timestepping_history["index"]) - 1
-        PETSc.Sys.Print("Picking up the result from ", name+".h5,", "last index is", idx)
-        un = checkpoint.load_function(mesh, "Velocity", idx=idx)
-        etan = checkpoint.load_function(mesh, "Elevation", idx=idx)
-        t = timestepping_history["time"][-1]
-        tdump = timestepping_history["tdump"][-1]
-        tcheck = timestepping_history["tcheck"][-1]
-        print("Restart from t = ", t, ", tdump = ", tdump, ", tcheck = ", tcheck)
-    hn.assign(etan + H - b)
-else:
-    # dump initial condition when --pickup is not specified
+file_sw = output.VTKFile(os.path.join(name, name + '.pvd'), mode="a")
+if not args.pickup:
+    # dump initial condition
     file_sw.write(un, etan, PV, b)
     # create checkpoint file and save initial condition
-    with CheckpointFile(name+".h5", 'w') as checkpoint:
+    mesh.coordinates.assign(Xflat3)
+    with CheckpointFile(os.path.join(name, name + ".h5"), 'w') as checkpoint:
         checkpoint.save_mesh(mesh)
         checkpoint.save_function(b)
+        checkpoint.save_function(X3)
         checkpoint.save_function(un, idx=idx,
                                  timestepping_info={"time": t, "tdump": tdump, "tcheck": tcheck})
         checkpoint.save_function(etan, idx=idx,
@@ -131,12 +148,16 @@ else:
         checkpoint.save_function(PV, idx=idx,
                                  timestepping_info={"time": t, "tdump": tdump, "tcheck": tcheck})
         print("Checkpointed at t = ", t, "idx = ", idx)
+    mesh.coordinates.assign(X3)
 
-#calculate norms for debug
+# calculate integrals and norms for debug
+etaintegral = assemble(etan * etan * dx)
+print('elevation integral', etaintegral)
+uintegral = assemble(dot(un, un)*dx)
+print('velocity integral', uintegral)
 etanorm = errornorm(etan, etaini)/norm(etaini)
 unorm = errornorm(un, uini, norm_type="Hdiv")/norm(uini, norm_type="Hdiv")
 print('etanorm', etanorm, 'unorm', unorm)
-
 
 ##############################################################################
 # Set up solvers
@@ -235,7 +256,11 @@ while t < tmax - 0.5*dt:
     hn.assign(hp)
     etan.assign(hn + b - H)
 
-    #calculate norms for debug
+    # calculate integrals and norms for debug
+    etaintegral = assemble(etan * etan * dx)
+    print('elevation integral', etaintegral)
+    uintegral = assemble(dot(un, un)*dx)
+    print('velocity integral', uintegral)
     etanorm = errornorm(etan, etaini)/norm(etaini)
     unorm = errornorm(un, uini, norm_type="Hdiv")/norm(uini, norm_type="Hdiv")
     print('etanorm', etanorm, 'unorm', unorm)
@@ -248,53 +273,95 @@ while t < tmax - 0.5*dt:
         tdump -= dumpt
         print("dumped results at t =", t)
 
-    #create checkpointing file every tcheck hours
+    # create checkpointing file every checkt hours
     if tcheck > checkt - dt*0.5:
         tcheck -= checkt
         idx += 1
         PVsolver.solve()
-        with CheckpointFile(name+".h5", 'a') as checkpoint:
+        mesh.coordinates.assign(Xflat3)
+        with CheckpointFile(os.path.join(name, name + ".h5"), 'a') as checkpoint:
             checkpoint.save_function(un, idx=idx,
                                      timestepping_info={"time": t, "tdump": tdump, "tcheck": tcheck})
             checkpoint.save_function(etan, idx=idx,
                                      timestepping_info={"time": t, "tdump": tdump, "tcheck": tcheck})
             checkpoint.save_function(PV, idx=idx,
-                                     timestepping_info={"time": t, "tdump": tdump, "tcheck": tcheck})
+                                     timestepping_info={"time": t, "tdump": tdump,"tcheck": tcheck})
+        mesh.coordinates.assign(X3)
         print("Checkpointed at t = ", t, "idx = ", idx)
 
 print("Completed calculation at t = ", t/3600, "hours")
 
-print("Test Checkpointing")
-testc = assemble(dot(un,un)*dx)
-print("testc = ", testc)
+# print out integrals and norms at the end of the calculation
+etaintegral = assemble(etan * etan * dx)
+print('elevation integral at the end of the calculation', etaintegral)
+uintegral = assemble(dot(un, un)*dx)
+print('velocity integral at the end of the calculation', uintegral)
 etanorm = errornorm(etan, etaini)/norm(etaini)
 unorm = errornorm(un, uini, norm_type="Hdiv")/norm(uini, norm_type="Hdiv")
+print('etanorm at the end of the calculation', etanorm)
+print('unorm at the end of the calculation', unorm)
+
+# Original integrals
+velocity_original = uintegral
+elevation_original = etaintegral
+
+### === --- Test checkpoint file for debug --- === ###
+print('')
+print('### === --- Test Checkpointing --- === ###')
+
+# open checkpoint and pickup results at the last index
+with CheckpointFile(os.path.join(name, name + ".h5"),
+                    'r') as checkpoint:
+    mesh_loaded = checkpoint.load_mesh("mesh")
+    uini_loaded = checkpoint.load_function(mesh_loaded, "Velocity", idx=0)
+    etaini_loaded = checkpoint.load_function(mesh_loaded, "Elevation", idx=0)
+    X3_loaded = checkpoint.load_function(mesh_loaded, "coordinates")
+
+    history = checkpoint.get_timestepping_history(
+        mesh_loaded, name="Velocity")
+    last_index = int(history["index"][-1])
+    last_time = history["time"][-1]
+
+    print("Pick up results at t = ", last_time)
+
+    un_loaded = checkpoint.load_function(
+        mesh_loaded, "Velocity", idx=last_index)
+    etan_loaded = checkpoint.load_function(
+        mesh_loaded, "Elevation", idx=last_index)
+
+# print out timestepping history
+print("timestepping_history = ", history)
+
+# restore curved mesh
+mesh_loaded.coordinates.assign(X3_loaded)
+
+# calculate integrals and norms at the last index
+etaintegral = assemble(etan_loaded * etan_loaded * dx)
+print("elevation integral", etaintegral)
+uintegral = assemble(dot(un_loaded, un_loaded)*dx)
+print("velocity integral", uintegral)
+
+etanorm = errornorm(etan_loaded, etaini_loaded)/norm(etaini_loaded)
+unorm = errornorm(un_loaded, uini_loaded, norm_type="Hdiv")/norm(uini_loaded, norm_type="Hdiv")
 print('etanorm', etanorm, 'unorm', unorm)
 
-#print out timestepping history in the checkpoint file for debug
-with CheckpointFile(name+".h5", 'r') as checkpoint:
-    mesh = checkpoint.load_mesh("mesh")
-    timestepping_history = checkpoint.get_timestepping_history(mesh, name="Velocity")
-    print("timestepping_history=", timestepping_history)
-    print("timestepping_history_index=", timestepping_history["index"])
-    print("timestepping_history_time=", timestepping_history["time"])
-    print("timestepping_history_tdump=", timestepping_history["tdump"])
-    print("timestepping_history_tcheck=", timestepping_history["tcheck"])
-    print("timestepping_history_index_last=", timestepping_history["index"][-1])
-    print("timestepping_history_time_last=", timestepping_history["time"][-1])
-    print("timestepping_history_tdump_last=", timestepping_history["tdump"][-1])
-    print("timestepping_history_tcheck_last=", timestepping_history["tcheck"][-1])
+# Loaded integrals
+velocity_loaded = uintegral
+elevation_loaded = etaintegral
 
-    uini = checkpoint.load_function(mesh, "Velocity", idx=0)
-    etaini = checkpoint.load_function(mesh, "Elevation", idx=0)
-    for i in range(len(timestepping_history["time"])):
-        un = checkpoint.load_function(mesh, "Velocity", idx=i)
-        etan = checkpoint.load_function(mesh, "Elevation", idx=i)
-        print("Picked up at idx = ", i)
+# Compare
+def compare(label, original, loaded):
+    absolute_difference = abs(original - loaded)
+    relative_difference = absolute_difference / abs(original)
 
-        testc = assemble(dot(un,un)*dx)
-        print("testc = ", testc)
+    print(f"\n{label}")
+    print("Original integral =", original)
+    print("Reloaded integral =", loaded)
+    print("Absolute difference =", absolute_difference)
+    print("Relative difference =", relative_difference)
 
-        etanorm = errornorm(etan, etaini)/norm(etaini)
-        unorm = errornorm(un, uini, norm_type="Hdiv")/norm(uini, norm_type="Hdiv")
-        print('etanorm', etanorm, 'unorm', unorm)
+if np.isclose(t, last_time, rtol=0, atol=1e-8):
+    compare("BDM2 Velocity", velocity_original, velocity_loaded)
+    compare("DG1 Elevation", elevation_original, elevation_loaded)
+else:
+    print("Skipping comparison: final time differs from checkpoint time.")

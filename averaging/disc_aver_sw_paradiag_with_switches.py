@@ -1533,5 +1533,8 @@ def compare(label, original, loaded):
     print("Absolute difference =", absolute_difference)
     print("Relative difference =", relative_difference)
 
-compare("BDM2 Velocity", velocity_original, velocity_loaded)
-compare("DG1 Elevation", elevation_original, elevation_loaded)
+if np.isclose(t, last_time, rtol=0, atol=1e-8):
+    compare("BDM2 Velocity", velocity_original, velocity_loaded)
+    compare("DG1 Elevation", elevation_original, elevation_loaded)
+else:
+    print("Skipping comparison: final time differs from checkpoint time.")
