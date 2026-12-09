@@ -8,7 +8,7 @@ print = PETSc.Sys.Print
 
 #get command arguments
 import argparse
-parser = argparse.ArgumentParser(description='Williamson 5 testcase for averaged propagator using D (thickness) as the pressure variable.')
+parser = argparse.ArgumentParser(description='Williamson 5 testcase for averaged propagator using eta as the pressure variable.')
 parser.add_argument('--ref_level', type=int, default=3, help='Refinement level of icosahedral grid. Default 3.')
 parser.add_argument('--tmax', type=float, default=360, help='Final time in hours. Default 24x15=360.')
 parser.add_argument('--dumpt', type=float, default=24, help='Dump time in hours. Default 6.')
@@ -20,13 +20,6 @@ parser.add_argument('--alpha', type=float, default=1, help='Averaging window wid
 parser.add_argument('--filename', type=str, default='w2', help='filename for pvd')
 parser.add_argument('--check', action="store_true", help='print out some information about frequency resolution and exit')
 parser.add_argument('--advection', action="store_true", help='include mean flow advection in L.')
-parser.add_argument('--dynamic_ubar', action="store_true", help='Use un as ubar.')
-parser.add_argument('--vector_invariant', action="store_true", help='use vector invariant form.')
-parser.add_argument('--eta', action="store_true", help='use eta instead of D.')
-parser.add_argument('--linear', action='store_true', help='Just solve the linearpropagator at each step (as if N=0).')
-parser.add_argument('--linear_velocity', action='store_true', help='Drop the velocity advection from N.')
-parser.add_argument('--linear_height', action='store_true', help='Drop the height advection from N.')
-parser.add_argument('--timestepping', type=str, default='rk4', choices=['rk4', 'heuns'], help='Choose a time steeping method. Default heuns.')
 parser.add_argument('--pickup', action='store_true', help='Pickup the result from the checkpoint.')
 parser.add_argument('--nslices', type=int, default=2, help='Number of time-slices per time-window.')
 parser.add_argument('--alphap', type=float, default=0.0001, help='Circulant coefficient.')
@@ -41,7 +34,6 @@ parser.add_argument('--direct_s', action='store_true')
 
 args = parser.parse_known_args()
 args = args[0]
-timestepping = args.timestepping
 
 # serial/paradiag switch for debugging
 serial_only = args.serial_only
@@ -267,11 +259,7 @@ Omega = Constant(7.292e-5)  # rotation rate
 f = 2*Omega*cz/Constant(R0)  # Coriolis parameter
 g = Constant(9.8)  # Gravitational constant
 b = Function(V2, name="Topography")
-
-if args.eta:
-    H = H0 - b
-else:
-    H = H0
+H = H0 - b
 
 # Common function for scatter and nonlinear operator
 W1 = Function(W)
@@ -282,10 +270,7 @@ v, phi = TestFunctions(W)
 if args.advection:
     ubar = Function(V1)
 
-if args.dynamic_ubar:
-    constant_jacobian = False
-else:
-    constant_jacobian = args.constant_jacobian
+constant_jacobian = args.constant_jacobian
 
 def advection(F, ubar, v, continuity=False, vector=False, upwind=True):
     """
@@ -308,56 +293,28 @@ def advection(F, ubar, v, continuity=False, vector=False, upwind=True):
     return L
 
 # Set up the nonlinear operator W -> N(W)
-n = FacetNormal(mesh)
-Upwind = 0.5 * (sign(dot(u1, n)) + 1)
-both = lambda u: 2*avg(u)
-K = 0.5*inner(u1, u1)
-
 N = Function(W)
 nu, nD = TrialFunctions(W)
 
-vector_invariant = args.vector_invariant
 # Sign confusions! We are solving for nu, nD, but
 # equation is written in the form (nu, nD) - N(u1, D1) = 0.
-L = inner(nu, v)*dx + nD*phi*dx
-# Hack to unify code when no nonlinearity
-Zero = Function(V2).assign(0.)
-L += phi*Zero*dx
-if not args.eta:
-    L -= div(v)*g*b*dx
+L = (
+    inner(nu, v)*dx + nD*phi*dx
+    + advection(u1, u1, v, vector=True)
+    + advection(D1, u1, phi, continuity=True, vector=False)
+)
 
-if not args.linear_velocity:
-    if vector_invariant:
-        L -= (
-            + inner(perp(grad(inner(v, perp(u1)))), u1)*dx
-            - inner(both(perp(n)*inner(v, perp(u1))),
-                    both(Upwind*u1))*dS
-            + div(v)*K*dx
-        )
-    else:
-        L += advection(u1, u1, v, vector=True)
-if not args.linear_height:
-    if args.eta:
-        L += advection(D1, u1, phi, continuity=True, vector=False)
-    else:
-        L += advection(D1-H, u1, phi, continuity=True, vector=False)
+# eta_t + div(u(eta+H)) = eta_t + div(uH) + div(u*eta)
+# where H = H0 - b
 
-# for args.eta True we have eta_t + div(u(eta+H)) = eta_t + div(uH) + div(u*eta) [linear and nonlinear]
-# otherwise we have D_t + div(uD) = D_t + div(uH) + div(u(D-H))
-# noting that H = H0 - b when args.eta True and H = H0 otherwise
-
-# combining with args.advection True
-# for args.eta True we have eta_t + [div(uH) + div(ubar*eta)] + div(u*eta - ubar*eta) [linear in square brackets]
-# otherwise we have D_t + [div(uH) + div(ubar*D)] + div((u(D-H) - ubar*D) [linear in square brackets]
-
+# Subtract mean flow advection if included in the linear operator.
+# eta_t + [div(uH) + div(ubar*eta)] + div(u*eta - ubar*eta)
+# Linear terms are in square brackets.
 if args.advection:
-    if not args.linear_velocity:
-        L -= advection(u1, ubar, v, vector=True)
-    if not args.linear_height:
-        if args.eta:
-            L -= advection(D1, ubar, phi, continuity=True, vector=False)
-        else:
-            L -= advection(D1, ubar, phi, continuity=True, vector=False)
+    L -= (
+        advection(u1, ubar, v, vector=True)
+        + advection(D1, ubar, phi, continuity=True, vector=False)
+    )
 
 NProb = LinearVariationalProblem(lhs(L), rhs(L), N,
                                  constant_jacobian=constant_jacobian)
@@ -870,25 +827,16 @@ eta_expr = - ((R0 * Omega * u_max + u_max*u_max/2.0)*(x[2]*x[2]/(R0*R0)))/g
 
 # set un, etan, Dn
 if args.pickup:
-    if args.eta:
-        Dn = Function(V2, name="Depth").interpolate(etan)
-    else:
-        Dn = Function(V2, name="Depth").interpolate(etan + H0 - b)
+    Dn = Function(V2, name="Depth").interpolate(etan)
 else:
     un = Function(V1, name="Velocity").project(u_expr)
     etan = Function(V2, name="Elevation").interpolate(eta_expr)
-    if args.eta:
-        Dn = Function(V2, name="Depth").interpolate(eta_expr)
-    else:
-        Dn = Function(V2, name="Depth").interpolate(eta_expr + H0 - b)
+    Dn = Function(V2, name="Depth").interpolate(eta_expr)
 
 # set uini, etaini for debug
 uini = Function(V1, name="Velocity0").project(u_expr)
 etaini = Function(V2, name="Elevation0").interpolate(eta_expr)
-if args.eta:
-    Dnini = Function(V2, name="Depth0").interpolate(eta_expr)
-else:
-    Dnini = Function(V2, name="Depth0").interpolate(eta_expr + H0 - b)
+Dnini = Function(V2, name="Depth0").interpolate(eta_expr)
 
 # set up parameters for time loop
 tmax = 60.*60.*args.tmax
@@ -907,10 +855,7 @@ if args.advection:
     u, p = TrialFunctions(W)
     w, q = TestFunctions(W)
 
-    if args.dynamic_ubar:
-        u_reference = un
-    else:
-        u_reference = uini
+    u_reference = uini
 
     eqn = (
         inner(w, u) - div(w)*p
@@ -988,7 +933,6 @@ U0 = Function(W)
 U1 = Function(W)
 U2 = Function(W)
 U3 = Function(W)
-Ustar = Function(W)
 V1 = Function(W)
 V2 = Function(W)
 V3 = Function(W)
@@ -1006,90 +950,34 @@ while t < tmax - 0.5*dt:
     tdump += dt
     tcheck += dt
 
-    if timestepping == 'heuns':
-        # V_t = <exp(-(t+s)L)N(exp((t+s)L)V)>_s
+    print("RK stage 1")
+    average(U0, V1, t=t)
+    U1.assign(U0 + V1/2)
 
-        # V^* = V^n + dt*f(V^n)
-        # V^{n+1} = V^n + dt*f((V^n + V^*)/2)
+    print("RK stage 2")
+    propagate(U1, U1, t=t, half=True)
+    average(U1, V2, t=t)
+    propagate(U0, V, t=t, half=True)
+    U2.assign(V + V2/2)
 
-        # V = exp(-tL)U
-        # U = exp(tL)V
+    print("RK stage 3")
+    average(U2, V3, t=t)
+    U3.assign(V + V3)
 
-        # STEP 1
-        # t is time at start of timestep
-        # exp(-(t+dt)L)U^* = exp(-tL)U^n + dt*<exp(-(t+s)L)N(
-        #                                         exp((t+s)L)V^n)>_s
-        # exp(-(t+dt)L)U^* = exp(-tL)U^n + dt*<exp(-(t+s)L)N(exp(sL)U^n)>_s
-        # so
-        # U^* = exp(dt L)[ U^n + dt*<exp(-sL)N(exp(sL)U^n)>_s]
-
-        # STEP 2
-        # exp(-(t+dt)L)U^{n+1} = exp(-tL)U^n + dt*<
-        #                  exp(-(t+s)L)N(exp((t+s)L)V^n)/2
-        #                +exp(-(t+dt+s)L)N(exp((t+dt+s)L)V^*)/2>
-        # so
-        # exp(-(t+dt)L)U^{n+1} = exp(-tL)U^n + dt*<
-        #                  exp(-(t+s)L)N(exp(sL)U^n)/2
-        #                +exp(-(t+dt+s)L)N(exp(sL)U^*)/2>
-        # s0
-        # U^{n+1} = exp(dt L)[U^n + dt*<
-        #                  exp(-sL)N(exp(sL)U^n)>/2]
-        #                +dt*<exp(-sL)N(exp(sL)U^*)>/2
-        #         = exp(dt L)U^n/2 + U^*/2 + dt*<exp(-sL)N(exp(sL)U^*)>/2
-
-        # steps are then
-        # Compute B^n = exp(dt L)U^n
-        print("RK stage 1")
-        propagate(U0, U1, t=t)
-        if not args.linear:
-            U1 /= 2
-
-            # Compute U^* = exp(dt L)[ U^n + dt*<exp(-sL)N(exp(sL)U^n)>_s]
-            get_dVdt(U0, dVdt, positive=True, t=t)
-            Ustar.assign(U0 + dt*dVdt)
-            get_dVdt(U0, dVdt, positive=False, t=t)
-            Ustar += dt*dVdt
-            propagate(Ustar, Ustar, t=t)
-            # compute U^{n+1} = (B^n + U^*)/2 + dt*<exp(-sL)N(exp(sL)U^*)>/2
-            print("RK stage 2")
-            get_dVdt(Ustar, dVdt, positive=True, t=t)
-            U1 += Ustar/2 + dt*dVdt/2
-            get_dVdt(Ustar, dVdt, positive=False, t=t)
-            U1 += dt*dVdt/2
-        # start all over again
-        U0.assign(U1)
-    elif timestepping == 'rk4':
-        print("RK stage 1")
-        average(U0, V1, t=t)
-        U1.assign(U0 + V1/2)
-
-        print("RK stage 2")
-        propagate(U1, U1, t=t, half=True)
-        average(U1, V2, t=t)
-        propagate(U0, V, t=t, half=True)
-        U2.assign(V + V2/2)
-
-        print("RK stage 3")
-        average(U2, V3, t=t)
-        U3.assign(V + V3)
-
-        print("RK stage 4")
-        U1.assign(V2 + V3)
-        propagate(U1, U2, t=t, half=True)
-        propagate(U3, V3, t=t, half=True)
-        average(V3, U3, t=t)
-        propagate(V1, U1, t=t)
-        propagate(U0, V, t=t)
-        U0.assign(V + 1/6*U1 + 1/3*U2 + 1/6*U3)
+    print("RK stage 4")
+    U1.assign(V2 + V3)
+    propagate(U1, U2, t=t, half=True)
+    propagate(U3, V3, t=t, half=True)
+    average(V3, U3, t=t)
+    propagate(V1, U1, t=t)
+    propagate(U0, V, t=t)
+    U0.assign(V + 1/6*U1 + 1/3*U2 + 1/6*U3)
 
     print("mass error", (mass0-assemble(U_D*dx))/Area)
 
     un.assign(U_u)
     Dn.assign(U_D)
-    if args.eta:
-        etan.assign(Dn)
-    else:
-        etan.assign(Dn-H0+b)
+    etan.assign(Dn)
 
     #calculate integrals and norms for debug (every time step)
     etaintegral = assemble(etan * etan * dx)
@@ -1099,12 +987,6 @@ while t < tmax - 0.5*dt:
     etanorm = errornorm(etan, etaini)/norm(etaini)
     unorm = errornorm(un, uini, norm_type="Hdiv")/norm(uini, norm_type="Hdiv")
     print('etanorm', etanorm, 'unorm', unorm)
-
-    #update ubar (every time step)
-    if args.dynamic_ubar:
-        projection_solver.solve()
-        u, _ = Uproj.subfunctions
-        ubar.assign(un + u)
 
     #dump results every tdump hours
     if tdump > dumpt - dt*0.5:
