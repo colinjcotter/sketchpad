@@ -43,7 +43,9 @@ parser.add_argument('--ksp_atol_s', type=float, default=1e-8, help='ksp_atol for
 parser.add_argument('--ksp_rtol_s', type=float, default=1e-8, help='ksp_rtol for serial ns solves')
 parser.add_argument('--ksp_atol_t', type=float, default=1e-8, help='ksp_atol for serial nt solves')
 parser.add_argument('--ksp_rtol_t', type=float, default=1e-8, help='ksp_rtol for serial nt solves')
-parser.add_argument('--theta', type=float, default=0.5, help='Off-centring parameter for upwind propagation; downwind uses 1-theta')
+parser.add_argument('--paradiag_atol', type=float, default=1e-10, help='Absolute KSP tolerance for ParaDiag solvers.')
+parser.add_argument('--paradiag_rtol', type=float, default=1e-8, help='Relative KSP tolerance for ParaDiag solvers.')
+parser.add_argument('--theta', type=float, default=0.5, help='Off-centring parameter for both s propagation directions')
 parser.add_argument('--direct_s', action='store_true')
 
 args = parser.parse_known_args()
@@ -218,8 +220,6 @@ time_partition_s = [slice_length_s for _ in range(args.nslices)]
 
 # setup parameters for paradiag solve (the number of windows is fixed to 1)
 block_parameters = luparams
-paradiag_atol = 1e-10
-paradiag_rtol = 1e-8
 solver_parameters_diag = {
     'snes_type': 'ksponly',
     'mat_type': 'matfree',
@@ -228,8 +228,8 @@ solver_parameters_diag = {
     'ksp': {
         'monitor': None,
         'converged_reason': None,
-        'atol': paradiag_atol,
-        'rtol': paradiag_rtol,
+        'atol': args.paradiag_atol,
+        'rtol': args.paradiag_rtol,
         'stol': 1e-12,
     },
     'pc_type': 'python',
@@ -379,9 +379,9 @@ if args.advection:
                            continuity=True, vector=False)
     
 u0, D0 = split(W0)    
-    
-uh = theta*u1 + (1-theta)*u
-Dh = theta*D1 + (1-theta)*D
+
+uh = (1-theta)*u1 + theta*u
+Dh = (1-theta)*D1 + theta*D
 # positive s inward propagation
 F0p = (
     inner(v, u1 - u) + dt_ss*inner(f*perp(uh),v) - dt_ss*g*Dh*div(v)
@@ -393,8 +393,8 @@ if args.advection:
     F0p += dt_ss*advection(Dh, ubar, phi, vector=False,
                            continuity=True, upwind=False)
 
-uh = theta*u0 + (1-theta)*u
-Dh = theta*D0 + (1-theta)*D
+uh = (1-theta)*u0 + theta*u
+Dh = (1-theta)*D0 + theta*D
 
 dt_ss = -dt_s
 # negative s outward  propagation
@@ -505,7 +505,7 @@ if paradiag_fs or paradiag_X or paradiag_X_halo or paradiag_X_shift:
                                    solver_parameters=solver_parameters_diag,
                                    options_prefix="Wpsolver")
 
-    Sform_down = asQ.AllAtOnceForm(Sall, -alpha*dt/ns, 1-theta, form_mass, get_form_function(upwind=False))
+    Sform_down = asQ.AllAtOnceForm(Sall, -alpha*dt/ns, theta, form_mass, get_form_function(upwind=False))
     Wmform = Sform_down
     Wmsolver = asQ.AllAtOnceSolver(Wmform, Wmform.aaofunc,
                                    solver_parameters=solver_parameters_diag,
@@ -612,8 +612,8 @@ w_k = Constant(1.0) # the weight
 u, D = TrialFunctions(W)
 nu, nD = split(N)
 
-uh = (1-theta)*u + theta*u1 + (1-theta)*w_k*nu
-Dh = (1-theta)*D + theta*D1 + (1-theta)*w_k*nD
+uh = theta*u + (1-theta)*u1 + theta*w_k*nu
+Dh = theta*D + (1-theta)*D1 + theta*w_k*nD
 
 dt_ss = dt_s
 # positive s inward propagation
@@ -653,8 +653,8 @@ Xmsolver_serial = LinearVariationalSolver(XProbm,
                                   solver_parameters = params)
 
 if paradiag_X or paradiag_X_halo or paradiag_X_shift:
-    uh = (1-theta)*w_k*nu
-    Dh = (1-theta)*w_k*nD
+    uh = theta*w_k*nu
+    Dh = theta*w_k*nD
 
     dt_ss = dt_s
     # positive s inward propagation
@@ -688,8 +688,8 @@ if paradiag_nf:
     u, D = TrialFunctions(W)
     nu, nD = split(N)
 
-    uh = (1-theta)*u + theta*u1 + (1-theta)*w_k*nu
-    Dh = (1-theta)*D + theta*D1 + (1-theta)*w_k*nD
+    uh = theta*u + (1-theta)*u1 + theta*w_k*nu
+    Dh = theta*D + (1-theta)*D1 + theta*w_k*nD
 
     dt_ss = dt_s
     # positive s inward propagation
