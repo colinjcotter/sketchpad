@@ -252,7 +252,7 @@ W = MixedFunctionSpace((V1, V2))
 One = Function(V2).assign(1.0)
 Area = assemble(One*dx)
 
-u, D = TrialFunctions(W)
+u, eta = TrialFunctions(W)
 v, phi = TestFunctions(W)
 
 Omega = Constant(7.292e-5)  # rotation rate
@@ -263,7 +263,7 @@ H = H0 - b
 
 # Common function for scatter and nonlinear operator
 W1 = Function(W)
-u1, D1 = split(W1)
+u1, eta1 = split(W1)
 
 v, phi = TestFunctions(W)
 
@@ -294,14 +294,14 @@ def advection(F, ubar, v, continuity=False, vector=False, upwind=True):
 
 # Set up the nonlinear operator W -> N(W)
 N = Function(W)
-nu, nD = TrialFunctions(W)
+N_u, N_eta = TrialFunctions(W)
 
-# Sign confusions! We are solving for nu, nD, but
-# equation is written in the form (nu, nD) - N(u1, D1) = 0.
+# Sign confusions! We are solving for N_u, N_eta, but
+# equation is written in the form (N_u, N_eta) - N(u1, eta1) = 0.
 L = (
-    inner(nu, v)*dx + nD*phi*dx
+    inner(N_u, v)*dx + N_eta*phi*dx
     + advection(u1, u1, v, vector=True)
-    + advection(D1, u1, phi, continuity=True, vector=False)
+    + advection(eta1, u1, phi, continuity=True, vector=False)
 )
 
 # eta_t + div(u(eta+H)) = eta_t + div(uH) + div(u*eta)
@@ -313,7 +313,7 @@ L = (
 if args.advection:
     L -= (
         advection(u1, ubar, v, vector=True)
-        + advection(D1, ubar, phi, continuity=True, vector=False)
+        + advection(eta1, ubar, phi, continuity=True, vector=False)
     )
 
 NProb = LinearVariationalProblem(lhs(L), rhs(L), N,
@@ -322,70 +322,70 @@ NSolver = LinearVariationalSolver(NProb, solver_parameters = mparams)
 
 # Common coefficients for backward gather
 w_k = Constant(1.0) # the weight
-nu, nD = split(N)
+N_u, N_eta = split(N)
 
 # Serial solver setup
 if serial_only:
     W0 = Function(W)
-    u0, D0 = split(W0)
+    u0, eta0 = split(W0)
 
-    u, D = TrialFunctions(W)
-    uh = (1-theta)*u0 + theta*u
-    Dh = (1-theta)*D0 + theta*D
+    u, eta = TrialFunctions(W)
+    u_theta = (1-theta)*u0 + theta*u
+    eta_theta = (1-theta)*eta0 + theta*eta
 
     dt_ss = dt_s
     # positive s outward propagation
     F1p = (
-        inner(v, u - u0) + dt_ss*inner(f*perp(uh),v) - dt_ss*g*Dh*div(v)
-        + phi*(D - D0) + dt_ss*div(H*uh)*phi
+        inner(v, u - u0) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
+        + phi*(eta - eta0) + dt_ss*div(H*u_theta)*phi
     )*dx
 
     if args.advection:
-        F1p += dt_ss*advection(uh, ubar, v, vector=True)
-        F1p += dt_ss*advection(Dh, ubar, phi,
+        F1p += dt_ss*advection(u_theta, ubar, v, vector=True)
+        F1p += dt_ss*advection(eta_theta, ubar, phi,
                                continuity=True, vector=False)
 
-    u0, D0 = split(W0)
+    u0, eta0 = split(W0)
 
-    uh = theta*u1 + (1-theta)*u
-    Dh = theta*D1 + (1-theta)*D
+    u_theta = theta*u1 + (1-theta)*u
+    eta_theta = theta*eta1 + (1-theta)*eta
     # positive s inward propagation
     F0p = (
-        inner(v, u1 - u) + dt_ss*inner(f*perp(uh),v) - dt_ss*g*Dh*div(v)
-        + phi*(D1 - D) + dt_ss*div(uh*H)*phi
+        inner(v, u1 - u) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
+        + phi*(eta1 - eta) + dt_ss*div(u_theta*H)*phi
     )*dx
 
     if args.advection:
-        F0p += dt_ss*advection(uh, ubar, v, vector=True, upwind=False)
-        F0p += dt_ss*advection(Dh, ubar, phi, vector=False,
+        F0p += dt_ss*advection(u_theta, ubar, v, vector=True, upwind=False)
+        F0p += dt_ss*advection(eta_theta, ubar, phi, vector=False,
                                continuity=True, upwind=False)
 
-    uh = theta*u0 + (1-theta)*u
-    Dh = theta*D0 + (1-theta)*D
+    u_theta = theta*u0 + (1-theta)*u
+    eta_theta = theta*eta0 + (1-theta)*eta
 
     dt_ss = -dt_s
     # negative s outward  propagation
     F1m = (
-        inner(v, u - u0) + dt_ss*inner(f*perp(uh),v) - dt_ss*g*Dh*div(v)
-        + phi*(D - D0) + dt_ss*div(uh*H)*phi
+        inner(v, u - u0) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
+        + phi*(eta - eta0) + dt_ss*div(u_theta*H)*phi
     )*dx
 
     if args.advection:
-        F1m += dt_ss*advection(uh, ubar, v, vector=True, upwind=False)
-        F1m += dt_ss*advection(Dh, ubar, phi, vector=False,
+        F1m += dt_ss*advection(u_theta, ubar, v, vector=True, upwind=False)
+        F1m += dt_ss*advection(eta_theta, ubar, phi, vector=False,
                                continuity=True, upwind=False)
 
-    uh = (1-theta)*u1 + theta*u
-    Dh = (1-theta)*D1 + theta*D
+    u_theta = (1-theta)*u1 + theta*u
+    eta_theta = (1-theta)*eta1 + theta*eta
     # negative s inward propagation
     F0m = (
-        inner(v, u1 - u) + dt_ss*inner(f*perp(uh),v) - dt_ss*g*Dh*div(v)
-        + phi*(D1 - D) + dt_ss*div(uh*H)*phi
+        inner(v, u1 - u) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
+        + phi*(eta1 - eta) + dt_ss*div(u_theta*H)*phi
     )*dx
 
     if args.advection:
-        F0m += dt_ss*advection(uh, ubar, v, vector=True)
-        F0m += dt_ss*advection(Dh, ubar, phi, continuity=True, vector=False)
+        F0m += dt_ss*advection(u_theta, ubar, v, vector=True)
+        F0m += dt_ss*advection(eta_theta, ubar, phi, continuity=True, vector=False)
 
 
     if args.advection:
@@ -413,20 +413,20 @@ if serial_only:
     else:
         params = hparams
 
-    u, D = TrialFunctions(W)
-    uh = (u0+u)/2
-    Dh = (D0+D)/2
+    u, eta = TrialFunctions(W)
+    u_theta = (u0+u)/2
+    eta_theta = (eta0+eta)/2
 
     dt_ss = Constant(dt/nt)
     # positive s outward propagation
     F1p = (
-        inner(v, u - u0) + dt_ss*inner(f*perp(uh),v) - dt_ss*g*Dh*div(v)
-        + phi*(D - D0) + dt_ss*div(uh*H)*phi
+        inner(v, u - u0) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
+        + phi*(eta - eta0) + dt_ss*div(u_theta*H)*phi
     )*dx
 
     if args.advection:
-        F1p += dt_ss*advection(uh, ubar, v, vector=True)
-        F1p += dt_ss*advection(Dh, ubar, phi,
+        F1p += dt_ss*advection(u_theta, ubar, v, vector=True)
+        F1p += dt_ss*advection(eta_theta, ubar, phi,
                                continuity=True, vector=False)
 
 
@@ -459,8 +459,8 @@ if serial_only:
     # Set up the backward gather
     X0 = Function(W)
     X1 = Function(W)
-    u0, D0 = split(X0)
-    u1, D1 = split(X1)
+    u0, eta0 = split(X0)
+    u1, eta1 = split(X1)
 
     # exph(L ds) = (1 - ds/2*L)^{-1}(1 + ds/2*L)
     # exph(-L ds) = (1 + ds/2*L)^{-1}(1 - ds/2*L)
@@ -473,22 +473,22 @@ if serial_only:
 
     # we propagate W back, compute N, use to propagate X back
 
-    u, D = TrialFunctions(W)
+    u, eta = TrialFunctions(W)
 
-    uh = (1-theta)*u + theta*u1 + (1-theta)*w_k*nu
-    Dh = (1-theta)*D + theta*D1 + (1-theta)*w_k*nD
+    u_theta = (1-theta)*u + theta*u1 + (1-theta)*w_k*N_u
+    eta_theta = (1-theta)*eta + theta*eta1 + (1-theta)*w_k*N_eta
 
     dt_ss = dt_s
     # positive s inward propagation
     Fp = (
-        inner(v, u1 - u) + dt_ss*inner(f*perp(uh),v) - dt_ss*g*Dh*div(v)
-        + phi*(D1 - D) + dt_ss*div(uh*H)*phi
+        inner(v, u1 - u) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
+        + phi*(eta1 - eta) + dt_ss*div(u_theta*H)*phi
     )*dx
-    Fp += (inner(v, w_k*nu) + phi*w_k*nD)*dx
+    Fp += (inner(v, w_k*N_u) + phi*w_k*N_eta)*dx
     if args.advection:
         # we are going backwards in time
-        Fp += dt_ss*advection(uh, ubar, v, upwind=False, vector=True)
-        Fp += dt_ss*advection(Dh, ubar, phi, continuity=True,
+        Fp += dt_ss*advection(u_theta, ubar, v, upwind=False, vector=True)
+        Fp += dt_ss*advection(eta_theta, ubar, phi, continuity=True,
                               upwind=False, vector=False)
 
 
@@ -497,19 +497,19 @@ if serial_only:
     Xpsolver_serial = LinearVariationalSolver(XProbp,
                                               solver_parameters = params)
 
-    uh = theta*u + (1-theta)*u1 + theta*w_k*nu
-    Dh = theta*D + (1-theta)*D1 + theta*w_k*nD
+    u_theta = theta*u + (1-theta)*u1 + theta*w_k*N_u
+    eta_theta = theta*eta + (1-theta)*eta1 + theta*w_k*N_eta
 
     dt_ss = -dt_s
     # negative s inward propagation
     Fm = (
-        inner(v, u1 - u) + dt_ss*inner(f*perp(uh),v) - dt_ss*g*Dh*div(v)
-        + phi*(D1 - D) + dt_ss*div(uh*H)*phi
+        inner(v, u1 - u) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
+        + phi*(eta1 - eta) + dt_ss*div(u_theta*H)*phi
     )*dx
-    Fm += (inner(v, w_k*nu) + phi*w_k*nD)*dx
+    Fm += (inner(v, w_k*N_u) + phi*w_k*N_eta)*dx
     if args.advection:
-        Fm += dt_ss*advection(uh, ubar, v, vector=True)
-        Fm += dt_ss*advection(Dh, ubar, phi, continuity=True, vector=False)
+        Fm += dt_ss*advection(u_theta, ubar, v, vector=True)
+        Fm += dt_ss*advection(eta_theta, ubar, phi, continuity=True, vector=False)
 
 
     XProbm = LinearVariationalProblem(lhs(Fm), rhs(Fm), X0,
@@ -530,12 +530,12 @@ else:
     # Set up form_function and form_mass for ParaDiag
 
     def get_form_function(upwind=True):
-        def form_function(u, D, v, phi, t):
-            F1p = (inner(f*perp(u),v) - g*D*div(v) + div(u*H)*phi)*dx
+        def form_function(u, eta, v, phi, t):
+            F1p = (inner(f*perp(u),v) - g*eta*div(v) + div(u*H)*phi)*dx
 
             if args.advection:
                 F1p += advection(u, ubar, v, vector=True, upwind=upwind)
-                F1p += advection(D, ubar, phi,
+                F1p += advection(eta, ubar, phi,
                                      continuity=True, vector=False, upwind=upwind)
             return F1p
         return form_function
@@ -572,35 +572,35 @@ else:
                                    options_prefix="Wmsolver")
 
     # Set RHS forms
-    uh = (1-theta)*w_k*nu
-    Dh = (1-theta)*w_k*nD
+    u_theta = (1-theta)*w_k*N_u
+    eta_theta = (1-theta)*w_k*N_eta
 
     dt_ss = dt_s
     # positive s inward propagation
     Ftp = (
-        inner(f*perp(uh),v) - g*Dh*div(v)
-        + div(uh*H)*phi
+        inner(f*perp(u_theta),v) - g*eta_theta*div(v)
+        + div(u_theta*H)*phi
     )*dx
-    Ftp += (inner(v, w_k*nu)/dt_ss + phi*w_k*nD/dt_ss)*dx
+    Ftp += (inner(v, w_k*N_u)/dt_ss + phi*w_k*N_eta/dt_ss)*dx
     if args.advection:
         # we are going backwards in time
-        Ftp += advection(uh, ubar, v, upwind=False, vector=True)
-        Ftp += advection(Dh, ubar, phi, continuity=True,
+        Ftp += advection(u_theta, ubar, v, upwind=False, vector=True)
+        Ftp += advection(eta_theta, ubar, phi, continuity=True,
                               upwind=False, vector=False)
 
-    uh = theta*w_k*nu
-    Dh = theta*w_k*nD
+    u_theta = theta*w_k*N_u
+    eta_theta = theta*w_k*N_eta
 
     dt_ss = -dt_s
     # negative s inward propagation
     Ftm = (
-        inner(f*perp(uh),v) - g*Dh*div(v)
-        + div(uh*H)*phi
+        inner(f*perp(u_theta),v) - g*eta_theta*div(v)
+        + div(u_theta*H)*phi
     )*dx
-    Ftm += (inner(v, w_k*nu)/dt_ss + phi*w_k*nD/dt_ss)*dx
+    Ftm += (inner(v, w_k*N_u)/dt_ss + phi*w_k*N_eta/dt_ss)*dx
     if args.advection:
-        Ftm += advection(uh, ubar, v, vector=True, upwind=True)
-        Ftm += advection(Dh, ubar, phi, continuity=True, vector=False, upwind=True)
+        Ftm += advection(u_theta, ubar, v, vector=True, upwind=True)
+        Ftm += advection(eta_theta, ubar, phi, continuity=True, vector=False, upwind=True)
 
     X_initial = Function(W)
 
@@ -825,18 +825,14 @@ u_max = Constant(u_0)
 u_expr = as_vector([-u_max*x[1]/R0, u_max*x[0]/R0, 0.0])
 eta_expr = - ((R0 * Omega * u_max + u_max*u_max/2.0)*(x[2]*x[2]/(R0*R0)))/g
 
-# set un, etan, Dn
-if args.pickup:
-    Dn = Function(V2, name="Depth").interpolate(etan)
-else:
+# Set initial conditions for a fresh simulation
+if not args.pickup:
     un = Function(V1, name="Velocity").project(u_expr)
     etan = Function(V2, name="Elevation").interpolate(eta_expr)
-    Dn = Function(V2, name="Depth").interpolate(eta_expr)
 
-# set uini, etaini for debug
+# Reference initial conditions for diagnostics
 uini = Function(V1, name="Velocity0").project(u_expr)
 etaini = Function(V2, name="Elevation0").interpolate(eta_expr)
-Dnini = Function(V2, name="Depth0").interpolate(eta_expr)
 
 # set up parameters for time loop
 tmax = 60.*60.*args.tmax
@@ -925,7 +921,7 @@ unorm = errornorm(un, uini, norm_type="Hdiv")/norm(uini, norm_type="Hdiv")
 print('etanorm', etanorm, 'unorm', unorm)
 
 # initial mass to calculate mass error for debug
-mass0 = assemble(Dnini*dx)
+mass0 = assemble(etaini*dx)
 print('initial mass', mass0)
 
 # setup variables to store intermidiate data
@@ -938,9 +934,9 @@ V2 = Function(W)
 V3 = Function(W)
 
 # set up initial conditions
-U_u, U_D = U0.subfunctions
+U_u, U_eta = U0.subfunctions
 U_u.assign(un)
-U_D.assign(Dn)
+U_eta.assign(etan)
 
 ### === --- start time loop --- === ###
 print("Sarting the time loop. tmax = ", tmax)
@@ -973,11 +969,10 @@ while t < tmax - 0.5*dt:
     propagate(U0, V, t=t)
     U0.assign(V + 1/6*U1 + 1/3*U2 + 1/6*U3)
 
-    print("mass error", (mass0-assemble(U_D*dx))/Area)
+    print("mass error", (mass0-assemble(U_eta*dx))/Area)
 
     un.assign(U_u)
-    Dn.assign(U_D)
-    etan.assign(Dn)
+    etan.assign(U_eta)
 
     #calculate integrals and norms for debug (every time step)
     etaintegral = assemble(etan * etan * dx)
