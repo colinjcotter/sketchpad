@@ -11,12 +11,12 @@ import argparse
 parser = argparse.ArgumentParser(description='Williamson 5 testcase for averaged propagator using eta as the pressure variable.')
 parser.add_argument('--ref_level', type=int, default=3, help='Refinement level of icosahedral grid. Default 3.')
 parser.add_argument('--tmax', type=float, default=360, help='Final time in hours. Default 24x15=360.')
-parser.add_argument('--dumpt', type=float, default=24, help='Dump time in hours. Default 6.')
+parser.add_argument('--dumpt', type=float, default=24, help='Dump time in hours. Default 24.')
 parser.add_argument('--checkt', type=float, default=6, help='Create checkpointing file every checkt hours. Default 6.')
-parser.add_argument('--dt', type=float, default=0.5, help='Timestep in hours. Default 3.')
+parser.add_argument('--dt', type=float, default=0.5, help='Timestep in hours. Default 0.5.')
 parser.add_argument('--ns', type=int, default=4, help='Number of s steps in exponential approximation for average')
 parser.add_argument('--nt', type=int, default=4, help='Number of t steps in exponential approximation for time propagator')
-parser.add_argument('--alpha', type=float, default=1, help='Averaging window width as a multiple of dt. Default 1.')
+parser.add_argument('--alpha', type=float, default=1, help='Averaging half-window width as a multiple of dt. Default 1.')
 parser.add_argument('--filename', type=str, default='w2', help='filename for pvd')
 parser.add_argument('--check', action="store_true", help='print out some information about frequency resolution and exit')
 parser.add_argument('--advection', action="store_true", help='include mean flow advection in L.')
@@ -30,7 +30,7 @@ parser.add_argument('--ksp_rtol_s', type=float, default=1e-8, help='ksp_rtol for
 parser.add_argument('--ksp_atol_t', type=float, default=1e-8, help='ksp_atol for serial nt solves')
 parser.add_argument('--ksp_rtol_t', type=float, default=1e-8, help='ksp_rtol for serial nt solves')
 parser.add_argument('--theta', type=float, default=0.5, help='Off-centring parameter for upwind propagation; downwind uses 1-theta')
-parser.add_argument('--direct_s', action='store_true')
+parser.add_argument('--direct_s', action='store_true', help='Use a direct solver for serial s propagation with mean flow advection.')
 
 args = parser.parse_known_args()
 args = args[0]
@@ -133,30 +133,10 @@ monoparameters_ns = {
 }
 
 monoparameters_nt = {
-    #"snes_monitor": None,
+    **monoparameters_ns,
     "snes_lag_preconditioner": nt,
-    "snes_lag_preconditioner_persists": None,
-    "mat_type": "matfree",
-    "ksp_type": "gmres",
-    #'ksp_monitor': None,
-    #"ksp_monitor_true_residual": None,
-    #"ksp_converged_reason": None,
     "ksp_atol": args.ksp_atol_t,
     "ksp_rtol": args.ksp_rtol_t,
-    "ksp_max_it": 40,
-    "pc_type": "python",
-    "pc_python_type": "firedrake.PatchPC",
-    "patch_pc_patch_save_operators": True,
-    "patch_pc_patch_partition_of_unity": True,
-    "patch_pc_patch_sub_mat_type": "seqdense",
-    "patch_pc_patch_construct_dim": 0,
-    "patch_pc_patch_construct_type": "star",
-    "patch_pc_patch_local_type": "additive",
-    "patch_pc_patch_precompute_element_tensors": True,
-    "patch_pc_patch_symmetrise_sweep": False,
-    "patch_sub_ksp_type": "preonly",
-    "patch_sub_pc_type": "lu",
-    #"patch_sub_pc_factor_shift_type": "nonzero",
 }
 
 # setup slice length
@@ -252,7 +232,6 @@ W = MixedFunctionSpace((V1, V2))
 One = Function(V2).assign(1.0)
 Area = assemble(One*dx)
 
-u, eta = TrialFunctions(W)
 v, phi = TestFunctions(W)
 
 Omega = Constant(7.292e-5)  # rotation rate
@@ -264,8 +243,6 @@ H = H0 - b
 # Common function for scatter and nonlinear operator
 W1 = Function(W)
 u1, eta1 = split(W1)
-
-v, phi = TestFunctions(W)
 
 if args.advection:
     ubar = Function(V1)
@@ -345,8 +322,6 @@ if serial_only:
         F1p += dt_ss*advection(eta_theta, ubar, phi,
                                continuity=True, vector=False)
 
-    u0, eta0 = split(W0)
-
     u_theta = theta*u1 + (1-theta)*u
     eta_theta = theta*eta1 + (1-theta)*eta
     # positive s inward propagation
@@ -418,7 +393,7 @@ if serial_only:
     eta_theta = (eta0+eta)/2
 
     dt_ss = Constant(dt/nt)
-    # positive s outward propagation
+    # forward t propagation
     F1p = (
         inner(v, u - u0) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
         + phi*(eta - eta0) + dt_ss*div(u_theta*H)*phi
@@ -547,8 +522,7 @@ else:
     theta_dt = Constant(0.5)
 
     # Set up the forward solver for dt propagation
-    Tform = asQ.AllAtOnceForm(Tall, dt/nt, theta_dt, form_mass, get_form_function())
-    propagate_form = Tform
+    propagate_form = asQ.AllAtOnceForm(Tall, dt/nt, theta_dt, form_mass, get_form_function())
     propagate_solver = asQ.AllAtOnceSolver(propagate_form, propagate_form.aaofunc,
                                            solver_parameters=solver_parameters_diag_t,
                                            options_prefix="propagate_solver")
@@ -559,14 +533,12 @@ else:
                                                 options_prefix="propagate_solver_half")
 
     # Set up the forward and backward solvers for ds propagation
-    Sform_up = asQ.AllAtOnceForm(Sall, alpha*dt/ns, theta, form_mass, get_form_function(upwind=True))
-    Wpform = Sform_up
+    Wpform = asQ.AllAtOnceForm(Sall, alpha*dt/ns, theta, form_mass, get_form_function(upwind=True))
     Wpsolver = asQ.AllAtOnceSolver(Wpform, Wpform.aaofunc,
                                    solver_parameters=solver_parameters_diag,
                                    options_prefix="Wpsolver")
 
-    Sform_down = asQ.AllAtOnceForm(Sall, -alpha*dt/ns, 1-theta, form_mass, get_form_function(upwind=False))
-    Wmform = Sform_down
+    Wmform = asQ.AllAtOnceForm(Sall, -alpha*dt/ns, 1-theta, form_mass, get_form_function(upwind=False))
     Wmsolver = asQ.AllAtOnceSolver(Wmform, Wmform.aaofunc,
                                    solver_parameters=solver_parameters_diag,
                                    options_prefix="Wmsolver")
@@ -939,7 +911,7 @@ U_u.assign(un)
 U_eta.assign(etan)
 
 ### === --- start time loop --- === ###
-print("Sarting the time loop. tmax = ", tmax)
+print("Starting the time loop. tmax = ", tmax)
 while t < tmax - 0.5*dt:
     print("At the start of time step at t = ", t, ", dt = ", dt, ", tmax = ", tmax)
     t += dt
