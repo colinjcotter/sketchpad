@@ -912,11 +912,17 @@ U_eta.assign(etan)
 
 ### === --- start time loop --- === ###
 print("Starting the time loop. tmax = ", tmax)
+# store wallclock times for each time step
+rk4_times = []
 while t < tmax - 0.5*dt:
     print("At the start of time step at t = ", t, ", dt = ", dt, ", tmax = ", tmax)
     t += dt
     tdump += dt
     tcheck += dt
+
+    # start the timer
+    ensemble.global_comm.Barrier()
+    rk4_start = MPI.Wtime()
 
     print("RK stage 1")
     average(U0, V1, t=t)
@@ -940,6 +946,12 @@ while t < tmax - 0.5*dt:
     propagate(V1, U1, t=t)
     propagate(U0, V, t=t)
     U0.assign(V + 1/6*U1 + 1/3*U2 + 1/6*U3)
+
+    # stop the timer
+    rk4_elapsed = MPI.Wtime() - rk4_start
+    rk4_walltime = ensemble.global_comm.allreduce(rk4_elapsed, op=MPI.MAX)
+    rk4_times.append(rk4_walltime)
+    print("RK4 wall-clock time (s):", rk4_walltime)
 
     print("mass error", (mass0-assemble(U_eta*dx))/Area)
 
@@ -982,6 +994,15 @@ while t < tmax - 0.5*dt:
         print("Checkpointed at t = ", t, "idx = ", idx)
 
 print("Completed calculation at t = ", t/3600, "hours")
+
+if rk4_times:
+    print("RK4 wall-clock time in each step (s):", rk4_times)
+    print("Total RK4 wall-clock time (s):", sum(rk4_times))
+    print("Mean RK4 wall-clock time (s):", np.mean(rk4_times))
+
+if len(rk4_times) > 1:
+    print("Mean RK4 wall-clock time excluding first step (s):",
+          np.mean(rk4_times[1:]))
 
 #print out vintegral, etanorm, unorm at the end of the calculation
 etaintegral = assemble(etan * etan * dx)
