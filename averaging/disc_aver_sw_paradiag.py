@@ -29,7 +29,7 @@ parser.add_argument('--ksp_atol_s', type=float, default=1e-8, help='ksp_atol for
 parser.add_argument('--ksp_rtol_s', type=float, default=1e-8, help='ksp_rtol for serial ns solves')
 parser.add_argument('--ksp_atol_t', type=float, default=1e-8, help='ksp_atol for serial nt solves')
 parser.add_argument('--ksp_rtol_t', type=float, default=1e-8, help='ksp_rtol for serial nt solves')
-parser.add_argument('--theta', type=float, default=0.5, help='Off-centring parameter for upwind propagation; downwind uses 1-theta')
+parser.add_argument('--theta', type=float, default=0.5, help='Off-centring parameter for s propagation in both directions. Default 0.5.')
 parser.add_argument('--direct_s', action='store_true', help='Use a direct solver for serial s propagation with mean flow advection.')
 
 args = parser.parse_known_args()
@@ -322,8 +322,8 @@ if serial_only:
         F1p += dt_ss*advection(eta_theta, ubar, phi,
                                continuity=True, vector=False)
 
-    u_theta = theta*u1 + (1-theta)*u
-    eta_theta = theta*eta1 + (1-theta)*eta
+    u_theta = (1-theta)*u1 + theta*u
+    eta_theta = (1-theta)*eta1 + theta*eta
     # positive s inward propagation
     F0p = (
         inner(v, u1 - u) + dt_ss*inner(f*perp(u_theta),v) - dt_ss*g*eta_theta*div(v)
@@ -335,8 +335,8 @@ if serial_only:
         F0p += dt_ss*advection(eta_theta, ubar, phi, vector=False,
                                continuity=True, upwind=False)
 
-    u_theta = theta*u0 + (1-theta)*u
-    eta_theta = theta*eta0 + (1-theta)*eta
+    u_theta = (1-theta)*u0 + theta*u
+    eta_theta = (1-theta)*eta0 + theta*eta
 
     dt_ss = -dt_s
     # negative s outward  propagation
@@ -450,8 +450,8 @@ if serial_only:
 
     u, eta = TrialFunctions(W)
 
-    u_theta = (1-theta)*u + theta*u1 + (1-theta)*w_k*N_u
-    eta_theta = (1-theta)*eta + theta*eta1 + (1-theta)*w_k*N_eta
+    u_theta = theta*u + (1-theta)*u1 + theta*w_k*N_u
+    eta_theta = theta*eta + (1-theta)*eta1 + theta*w_k*N_eta
 
     dt_ss = dt_s
     # positive s inward propagation
@@ -538,14 +538,14 @@ else:
                                    solver_parameters=solver_parameters_diag,
                                    options_prefix="Wpsolver")
 
-    Wmform = asQ.AllAtOnceForm(Sall, -alpha*dt/ns, 1-theta, form_mass, get_form_function(upwind=False))
+    Wmform = asQ.AllAtOnceForm(Sall, -alpha*dt/ns, theta, form_mass, get_form_function(upwind=False))
     Wmsolver = asQ.AllAtOnceSolver(Wmform, Wmform.aaofunc,
                                    solver_parameters=solver_parameters_diag,
                                    options_prefix="Wmsolver")
 
     # Set RHS forms
-    u_theta = (1-theta)*w_k*N_u
-    eta_theta = (1-theta)*w_k*N_eta
+    u_theta = theta*w_k*N_u
+    eta_theta = theta*w_k*N_eta
 
     dt_ss = dt_s
     # positive s inward propagation
