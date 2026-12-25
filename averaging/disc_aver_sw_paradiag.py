@@ -142,14 +142,11 @@ monoparameters_nt = {
 # setup slice length
 slice_length_t = int(nt/args.nslices)
 assert(slice_length_t*args.nslices == nt)
-slice_length_t_half = int(nt/2/args.nslices)
-assert(slice_length_t_half*args.nslices == nt/2)
 slice_length_s = int(ns/args.nslices)
 assert(slice_length_s*args.nslices == ns)
 
 # setup time_partition
 time_partition_t = [slice_length_t for _ in range(args.nslices)]
-time_partition_t_half = [slice_length_t_half for _ in range(args.nslices)]
 time_partition_s = [slice_length_s for _ in range(args.nslices)]
 
 # setup parameters for paradiag solve (the number of windows is fixed to 1)
@@ -177,7 +174,6 @@ solver_parameters_diag = {
 }
 
 solver_parameters_diag_t = solver_parameters_diag
-solver_parameters_diag_t_half = solver_parameters_diag
 
 # setup ensemble
 ensemble = asQ.create_ensemble(time_partition_t)
@@ -496,7 +492,6 @@ else:
 
     # Set up all-at-once functions
     Wall = asQ.AllAtOnceFunction(ensemble, time_partition_t, W)
-    Wallh = asQ.AllAtOnceFunction(ensemble, time_partition_t_half, W)
     Walls = asQ.AllAtOnceFunction(ensemble, time_partition_s, W)
     RHS = asQ.AllAtOnceCofunction(ensemble, time_partition_s, W.dual())
     Tall = asQ.AllAtOnceFunction(ensemble, time_partition_t, W)
@@ -526,11 +521,6 @@ else:
     propagate_solver = asQ.AllAtOnceSolver(propagate_form, propagate_form.aaofunc,
                                            solver_parameters=solver_parameters_diag_t,
                                            options_prefix="propagate_solver")
-
-    propagate_form_half = asQ.AllAtOnceForm(Wallh, dt/nt, theta_dt, form_mass, get_form_function())
-    propagate_solver_half = asQ.AllAtOnceSolver(propagate_form_half, Wallh,
-                                                solver_parameters=solver_parameters_diag_t_half,
-                                                options_prefix="propagate_solver_half")
 
     # Set up the forward and backward solvers for ds propagation
     Wpform = asQ.AllAtOnceForm(Sall, alpha*dt/ns, theta, form_mass, get_form_function(upwind=True))
@@ -755,15 +745,14 @@ def get_dVdt(V, dVdt, positive=True, t=None):
 # Function to apply forward propagation in t
 def propagate(V_in, V_out, t=None, half=False):
     if not serial_only:
+        Wall.assign(V_in)
+        propagate_solver.aaofunc.assign(Wall)
+        propagate_solver.solve()
+        Wall.assign(propagate_solver.aaofunc)
+
         if half:
-            Wallh.assign(V_in)
-            propagate_solver_half.solve()
-            Wallh.bcast_field(-1, V_out)
+            Wall.bcast_field(nt//2 - 1, V_out)
         else:
-            Wall.assign(V_in)
-            propagate_solver.aaofunc.assign(Wall)
-            propagate_solver.solve()
-            Wall.assign(propagate_solver.aaofunc)
             Wall.bcast_field(-1, V_out)
     else:
         W0.assign(V_in)
